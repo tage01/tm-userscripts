@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Unified Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.9.1
+// @version      1.10
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @description  Zunifikowany downloader wideo: eporner + KVS (webpussi/camgirlfap/porn4fans/pimpbunny/sheeshfans) + tnaflix + dirtyship + mat6tube + freemiumgirls + thotchicks (AES+HLS) + pornx (packer+HLS) + yesporn (iframe player-x) + livecamrips (MixDrop) + noodlemagazine (window.playlist) + fallback generyczny + mini-kolejka
@@ -60,6 +60,10 @@
 // @match        *://*.livecamrips.to/*
 // @match        *://naughtyporn.co/*
 // @match        *://*.naughtyporn.co/*
+// @match        *://ultrathots.com/videos/*
+// @match        *://*.ultrathots.com/videos/*
+// @match        *://ultrathots.com/embed/*
+// @match        *://*.ultrathots.com/embed/*
 // @match        *://noodlemagazine.com/watch/*
 // @match        *://*.noodlemagazine.com/watch/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=eporner.com
@@ -118,6 +122,8 @@
 // @connect      noodlemagazine.com
 // @connect      naughtyporn.co
 // @connect      *.b-cdn.net
+// @connect      ultrathots.com
+// @connect      *.ultrathots.com
 // @connect      player.mediadelivery.net
 // @connect      *.pvvstream.pro
 // @connect      tnaflix.com
@@ -1001,7 +1007,7 @@
         },
         {
             id: 'kvs', label: 'KVS', blobFirst: true,
-            test: (h) => ['webpussi.com', 'camgirlfap.com', 'porn4fans.com', 'pimpbunny.com', 'sheeshfans.com'].some((d) => h.includes(d)),
+            test: (h) => ['webpussi.com', 'camgirlfap.com', 'porn4fans.com', 'pimpbunny.com', 'sheeshfans.com', 'ultrathots.com'].some((d) => h.includes(d)),
             getTitle: kvsGetTitle,
             getSources: async () => kvsExtractSources(),
         },
