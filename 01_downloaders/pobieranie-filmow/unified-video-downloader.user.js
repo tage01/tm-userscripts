@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Unified Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.9
+// @version      1.9.1
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @description  Zunifikowany downloader wideo: eporner + KVS (webpussi/camgirlfap/porn4fans/pimpbunny/sheeshfans) + tnaflix + dirtyship + mat6tube + freemiumgirls + thotchicks (AES+HLS) + pornx (packer+HLS) + yesporn (iframe player-x) + livecamrips (MixDrop) + noodlemagazine (window.playlist) + fallback generyczny + mini-kolejka
@@ -118,6 +118,7 @@
 // @connect      noodlemagazine.com
 // @connect      naughtyporn.co
 // @connect      *.b-cdn.net
+// @connect      player.mediadelivery.net
 // @connect      *.pvvstream.pro
 // @connect      tnaflix.com
 // @connect      *
@@ -1348,11 +1349,18 @@
             getTitle: () => titleFromSelectors(null, /\s*[-|].*naughtyporn.*$/i),
             getSources: async () => {
                 // Film: HLS na Bunny Stream (*.b-cdn.net/<guid>/playlist.m3u8), wymaga Referer strony.
-                const html = document.documentElement.innerHTML;
+                // Strona ma tylko iframe player.mediadelivery.net/embed/…; playlistę trzyma
+                // dopiero HTML embedu, więc pobieramy go z Referer strony.
+                const referer = location.href;
+                let html = document.documentElement.innerHTML;
+                const frame = [...document.querySelectorAll('iframe')].find((f) => /mediadelivery\.net\/embed\//.test(f.src || f.getAttribute('src') || ''));
+                if (!/\.m3u8/.test(html) && frame) {
+                    try { html = await gmFetchTextRetry(frame.src || frame.getAttribute('src'), referer); }
+                    catch (e) { log('naughtyporn: embed błąd:', e); }
+                }
                 const mm = html.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/);
                 const masterUrl = mm ? mm[0].replace(/&amp;/g, '&') : null;
                 if (!masterUrl) return [];
-                const referer = location.href;
                 let variants = [];
                 try {
                     const masterText = await gmFetchTextRetry(masterUrl, referer);
