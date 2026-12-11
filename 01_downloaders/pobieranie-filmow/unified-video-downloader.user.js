@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Unified Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.8
+// @version      1.9
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @description  Zunifikowany downloader wideo: eporner + KVS (webpussi/camgirlfap/porn4fans/pimpbunny/sheeshfans) + tnaflix + dirtyship + mat6tube + freemiumgirls + thotchicks (AES+HLS) + pornx (packer+HLS) + yesporn (iframe player-x) + livecamrips (MixDrop) + noodlemagazine (window.playlist) + fallback generyczny + mini-kolejka
@@ -58,6 +58,8 @@
 // @match        *://*.yespornpleasexxx.com/*
 // @match        *://livecamrips.to/*
 // @match        *://*.livecamrips.to/*
+// @match        *://naughtyporn.co/*
+// @match        *://*.naughtyporn.co/*
 // @match        *://noodlemagazine.com/watch/*
 // @match        *://*.noodlemagazine.com/watch/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=eporner.com
@@ -114,6 +116,8 @@
 // @connect      mxcontent.net
 // @connect      *.mxcontent.net
 // @connect      noodlemagazine.com
+// @connect      naughtyporn.co
+// @connect      *.b-cdn.net
 // @connect      *.pvvstream.pro
 // @connect      tnaflix.com
 // @connect      *
@@ -1336,6 +1340,33 @@
                 });
                 out.sort((a, b) => qualityRank(a.label) - qualityRank(b.label));
                 return out;
+            },
+        },
+        {
+            id: 'naughtyporn', label: 'NaughtyPorn',
+            test: (h) => h.includes('naughtyporn.co'),
+            getTitle: () => titleFromSelectors(null, /\s*[-|].*naughtyporn.*$/i),
+            getSources: async () => {
+                // Film: HLS na Bunny Stream (*.b-cdn.net/<guid>/playlist.m3u8), wymaga Referer strony.
+                const html = document.documentElement.innerHTML;
+                const mm = html.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/);
+                const masterUrl = mm ? mm[0].replace(/&amp;/g, '&') : null;
+                if (!masterUrl) return [];
+                const referer = location.href;
+                let variants = [];
+                try {
+                    const masterText = await gmFetchTextRetry(masterUrl, referer);
+                    variants = parseHlsVariants(masterText, masterUrl);
+                    if (!variants.length) return [{ kind: 'hls', label: 'HLS', url: masterUrl, ext: 'ts', referer,
+                        getPlaylist: async () => ({ url: masterUrl, text: await gmFetchTextRetry(masterUrl, referer) }) }];
+                } catch (e) { log('naughtyporn: master błąd:', e); }
+                return variants.map((v) => {
+                    const q = (v.url.match(/(\d{3,4})p\//) || [])[1];
+                    return {
+                        kind: 'hls', label: q ? q + 'p' : hlsVariantLabel(v), url: v.url, ext: 'ts', referer,
+                        getPlaylist: async () => ({ url: v.url, text: await gmFetchTextRetry(v.url, referer) }),
+                    };
+                });
             },
         },
         {
