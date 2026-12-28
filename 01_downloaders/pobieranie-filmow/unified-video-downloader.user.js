@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Unified Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.10
+// @version      1.11
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @description  Zunifikowany downloader wideo: eporner + KVS (webpussi/camgirlfap/porn4fans/pimpbunny/sheeshfans) + tnaflix + dirtyship + mat6tube + freemiumgirls + thotchicks (AES+HLS) + pornx (packer+HLS) + yesporn (iframe player-x) + livecamrips (MixDrop) + noodlemagazine (window.playlist) + fallback generyczny + mini-kolejka
@@ -61,6 +61,8 @@
 // @match        *://naughtyporn.co/*
 // @match        *://*.naughtyporn.co/*
 // @match        *://ultrathots.com/videos/*
+// @match        *://thothub.lol/videos/*
+// @match        *://*.thothub.lol/videos/*
 // @match        *://*.ultrathots.com/videos/*
 // @match        *://ultrathots.com/embed/*
 // @match        *://*.ultrathots.com/embed/*
@@ -123,6 +125,8 @@
 // @connect      naughtyporn.co
 // @connect      *.b-cdn.net
 // @connect      ultrathots.com
+// @connect      thothub.lol
+// @connect      *.thub.lol
 // @connect      *.ultrathots.com
 // @connect      player.mediadelivery.net
 // @connect      *.pvvstream.pro
@@ -1007,7 +1011,7 @@
         },
         {
             id: 'kvs', label: 'KVS', blobFirst: true,
-            test: (h) => ['webpussi.com', 'camgirlfap.com', 'porn4fans.com', 'pimpbunny.com', 'sheeshfans.com', 'ultrathots.com'].some((d) => h.includes(d)),
+            test: (h) => ['webpussi.com', 'camgirlfap.com', 'porn4fans.com', 'pimpbunny.com', 'sheeshfans.com', 'ultrathots.com', 'thothub.lol'].some((d) => h.includes(d)),
             getTitle: kvsGetTitle,
             getSources: async () => kvsExtractSources(),
         },
