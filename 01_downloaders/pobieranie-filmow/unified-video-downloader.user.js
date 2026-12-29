@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Unified Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.11
+// @version      1.12
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/01_downloaders/pobieranie-filmow/unified-video-downloader.user.js
 // @description  Zunifikowany downloader wideo: eporner + KVS (webpussi/camgirlfap/porn4fans/pimpbunny/sheeshfans) + tnaflix + dirtyship + mat6tube + freemiumgirls + thotchicks (AES+HLS) + pornx (packer+HLS) + yesporn (iframe player-x) + livecamrips (MixDrop) + noodlemagazine (window.playlist) + fallback generyczny + mini-kolejka
@@ -19,6 +19,8 @@
 // @match        *://*.pimpbunny.com/*/videos/*
 // @match        *://pimpbunny.com/videos/*
 // @match        *://*.pimpbunny.com/videos/*
+// @match        *://pimpbunny.com/playlists/*
+// @match        *://*.pimpbunny.com/playlists/*
 // @match        *://*.thotchicks.com/*
 // @match        *://mat6tube.com/watch/*
 // @match        *://*.mat6tube.com/watch/*
