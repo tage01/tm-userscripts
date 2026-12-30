@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Vinted – szukaj w tłumaczeniach i cm
 // @namespace    opencode.vinted-description-search
-// @version      0.5.0
+// @version      0.6.0
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @description  Szuka słów kluczowych i wymiarów w przetłumaczonych opisach Vinted.
@@ -13,9 +13,11 @@
 (function () {
   'use strict';
 
-  const MAX_ITEMS = 30;
-  const DELAY_MS = 900;
+  const MAX_ITEMS = 5;
+  const DELAY_MS = 8000;
+  const SCAN_COOLDOWN_MS = 60_000;
   const HOST_ID = 'vds-panel-host';
+  const LAST_SCAN_KEY = 'vds_last_scan_at';
   const CM_PER_INCH = 2.54;
   const DIMENSIONS = [
     { id: 'waist', label: 'Pas / talia', pattern: '\\b(?:pas(?:a|em|ie|owi)?|tali\\w*|waist)\\b' },
@@ -352,8 +354,8 @@
       headers: { Accept: 'text/html' }
     });
 
-    if (response.status === 429) {
-      const error = new Error('Vinted ograniczyło liczbę zapytań (HTTP 429). Skanowanie przerwano.');
+    if (response.status === 403 || response.status === 429) {
+      const error = new Error('Vinted zwróciło blokadę lub limit zapytań. Skan przerwany — odczekaj i nie uruchamiaj go ponownie teraz.');
       error.stopScan = true;
       throw error;
     }
@@ -362,6 +364,12 @@
     }
 
     const html = await response.text();
+    if (/you are rate limited|access to this site is blocked|too many requests|zbyt wiele żądań/i.test(html)) {
+      const error = new Error('Vinted wyświetliło stronę blokady/limitu. Skan przerwany — odczekaj i nie ponawiaj go teraz.');
+      error.stopScan = true;
+      throw error;
+    }
+
     const description = extractTranslatedDescription(html);
     if (!description) {
       throw new Error('Brak dostępnego tłumaczenia opisu tego ogłoszenia.');
@@ -445,7 +453,7 @@
           <button class="action" id="cancel" type="button" disabled>Anuluj</button>
         </div>
         <p class="hint">Wpisz słowa, wybierz wymiar, ustaw zakres cm lub połącz te filtry. Przy kilku filtrach wszystkie muszą pasować. Rozpoznawane są odmiany nazw (np. „pas” i „w pasie”). Zakres jest włącznie; w 40 × 60 cm sprawdzane są obie wartości. Przeszukiwane jest tłumaczenie Vinted.</p>
-        <p class="hint">Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony. Bez tłumaczenia ogłoszenie jest pomijane.</p>
+        <p class="hint">Maksymalnie ${MAX_ITEMS} ogłoszeń na skan, przerwa ${DELAY_MS / 1000} s między nimi i minuta przerwy przed kolejnym skanem. Po blokadzie Vinted skan zostaje natychmiast zatrzymany. Bez tłumaczenia ogłoszenie jest pomijane.</p>
         <p class="status" id="status" aria-live="polite"></p>
         <ul class="results" id="results"></ul>
       </section>
@@ -466,6 +474,22 @@
     const dimensionInput = shadow.querySelector('#dimension-type');
     const minInput = shadow.querySelector('#cm-min');
     const maxInput = shadow.querySelector('#cm-max');
+
+    function getLastScanAt() {
+      try {
+        return Number(sessionStorage.getItem(LAST_SCAN_KEY)) || 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    function setLastScanAt(value) {
+      try {
+        sessionStorage.setItem(LAST_SCAN_KEY, String(value));
+      } catch (_) {
+        // Jeśli pamięć sesji jest niedostępna, nadal działa limit na bieżącym skanie.
+      }
+    }
 
     launcher.addEventListener('click', () => {
       panel.hidden = !panel.hidden;
@@ -517,6 +541,15 @@
         status.textContent = 'Nie znaleziono ogłoszeń na tej stronie. Otwórz stronę wyników Vinted i spróbuj ponownie.';
         return;
       }
+
+      const now = Date.now();
+      const cooldownRemaining = SCAN_COOLDOWN_MS - (now - getLastScanAt());
+      if (cooldownRemaining > 0) {
+        const seconds = Math.ceil(cooldownRemaining / 1000);
+        status.textContent = `Dla ograniczenia liczby zapytań odczekaj jeszcze ${seconds} s przed kolejnym skanem.`;
+        return;
+      }
+      setLastScanAt(now);
 
       currentRun++;
       const run = currentRun;
@@ -591,6 +624,7 @@
         status.textContent = `${error.message} Sprawdzono ${checked}; pominięto: ${skipped}.`;
       } finally {
         if (run === currentRun) {
+          setLastScanAt(Date.now());
           activeController = null;
           scanButton.disabled = false;
           cancelButton.disabled = true;
