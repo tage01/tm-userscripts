@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Vinted – szukaj w tłumaczeniach i cm
 // @namespace    opencode.vinted-description-search
-// @version      0.4.0
+// @version      0.5.0
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @description  Szuka słów kluczowych i wymiarów w przetłumaczonych opisach Vinted.
@@ -16,6 +16,7 @@
   const MAX_ITEMS = 30;
   const DELAY_MS = 900;
   const HOST_ID = 'vds-panel-host';
+  const CM_PER_INCH = 2.54;
   const DIMENSIONS = [
     { id: 'waist', label: 'Pas / talia', pattern: '\\b(?:pas(?:a|em|ie|owi)?|tali\\w*|waist)\\b' },
     { id: 'hips', label: 'Biodra', pattern: '\\b(?:biodr(?:o|a|er|ze|ach|ami|om)?|hips?)\\b' },
@@ -58,8 +59,65 @@
       return exactAlias.test(normalizedKeyword);
     });
 
-    if (dimension) return new RegExp(dimension.pattern, 'i').test(normalizeForPattern(description));
+    if (dimension) {
+      return new RegExp(dimension.pattern, 'i').test(normalizeForPattern(description))
+        || getJeansSizeMeasurements(description, dimension.id).length > 0;
+    }
     return normalizeText(description).includes(keyword);
+  }
+
+  function getJeansSizeMeasurements(text, dimensionId) {
+    const measurements = [];
+    const accepts = id => dimensionId === 'any' || dimensionId === id;
+    const sizePattern = '\\d{1,2}(?:[.,]\\d)?';
+    const waistPattern = new RegExp(`\\bW\\s*(${sizePattern})\\b`, 'gi');
+    let match;
+
+    while ((match = waistPattern.exec(text))) {
+      const inches = Number(match[1].replace(',', '.'));
+      if (!Number.isFinite(inches) || inches < 18 || inches > 60) continue;
+
+      const start = match.index;
+      const end = match.index + match[0].length;
+      const waistCm = inches * CM_PER_INCH;
+      if (accepts('waist')) {
+        measurements.push({
+          low: waistCm,
+          high: waistCm,
+          start,
+          end,
+          source: `W${match[1]} · obwód pasa`
+        });
+      }
+      if (accepts('width')) {
+        const flatWidthCm = waistCm / 2;
+        measurements.push({
+          low: flatWidthCm,
+          high: flatWidthCm,
+          start,
+          end,
+          source: `W${match[1]} · szerokość na płasko`
+        });
+      }
+    }
+
+    const inseamPattern = new RegExp(`\\bL\\s*(${sizePattern})\\b`, 'gi');
+    while ((match = inseamPattern.exec(text))) {
+      const inches = Number(match[1].replace(',', '.'));
+      if (!Number.isFinite(inches) || inches < 18 || inches > 40) continue;
+      if (!accepts('inseam') && !accepts('length')) continue;
+
+      const centimeters = inches * CM_PER_INCH;
+      measurements.push({
+        low: centimeters,
+        high: centimeters,
+        start: match.index,
+        end: match.index + match[0].length,
+        source: `L${match[1]} · długość nogawki`
+      });
+    }
+
+    return measurements;
   }
 
   function getCentimeterMeasurements(text) {
@@ -141,7 +199,7 @@
       }
     });
 
-    return getCentimeterMeasurements(text).filter(measurement => {
+    const centimeterMeasurements = getCentimeterMeasurements(text).filter(measurement => {
       const nearbyLabels = labels
         .map(label => {
           const gap = measurement.start > label.end
@@ -157,20 +215,22 @@
       const closestGap = Math.min(...nearbyLabels.map(label => label.gap));
       return nearbyLabels.some(label => label.id === dimensionId && label.gap === closestGap);
     });
+    return [...centimeterMeasurements, ...getJeansSizeMeasurements(text, dimensionId)];
   }
 
   function getMatchingMeasurements(text, minCm, maxCm, dimensionId) {
     const lowerBound = minCm === null ? -Infinity : minCm;
     const upperBound = maxCm === null ? Infinity : maxCm;
     const measurements = dimensionId === 'any'
-      ? getCentimeterMeasurements(text)
+      ? [...getCentimeterMeasurements(text), ...getJeansSizeMeasurements(text, 'any')]
       : getDimensionMeasurements(text, dimensionId);
     return measurements
       .filter(({ low, high }) => low <= upperBound && high >= lowerBound)
       .sort((a, b) => a.low - b.low || a.high - b.high || a.start - b.start)
       .filter((measurement, index, list) => index === 0
         || measurement.low !== list[index - 1].low
-        || measurement.high !== list[index - 1].high);
+        || measurement.high !== list[index - 1].high
+        || measurement.source !== list[index - 1].source);
   }
 
   function formatCentimeters(value) {
@@ -183,10 +243,12 @@
     return `do ${formatCentimeters(maxCm)} cm`;
   }
 
-  function formatMeasurement({ low, high }) {
-    return low === high
+  function formatMeasurement({ low, high, source }) {
+    const value = low === high
       ? formatCentimeters(low)
       : `${formatCentimeters(low)}–${formatCentimeters(high)}`;
+    const measurement = `${value} cm`;
+    return source ? `${measurement} (${source})` : measurement;
   }
 
   function getCurrentItems() {
@@ -372,6 +434,7 @@
           <option value="any">Dowolny wymiar w cm</option>
           ${DIMENSIONS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('')}
         </select>
+        <p class="hint">Rozmiar W/L jest przeliczany z cali (1″ = 2,54 cm): W = pas, L = wewnętrzna długość nogawki. Dla „Szerokości” W jest porównywane jako połowa obwodu pasa. To konwersja nominalna; marki mogą się różnić.</p>
         <label>Zakres wymiaru (opcjonalnie)</label>
         <div class="range-fields">
           <label class="range-field" for="cm-min">Od (cm)<input id="cm-min" type="text" inputmode="decimal" autocomplete="off" placeholder="np. 40"></label>
