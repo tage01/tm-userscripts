@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Vinted – szukaj w opisach
 // @namespace    opencode.vinted-description-search
-// @version      0.1.0
+// @version      0.2.0
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
-// @description  Szuka słów kluczowych w opisach ogłoszeń widocznych na bieżącej stronie wyników.
+// @description  Szuka słów kluczowych w przetłumaczonych opisach ogłoszeń Vinted.
 // @match        https://www.vinted.pl/*
 // @run-at       document-idle
 // @grant        none
@@ -61,67 +61,66 @@
     return items;
   }
 
-  function decodeJsonString(value) {
-    try {
-      return JSON.parse(`"${value}"`);
-    } catch (_) {
-      return '';
-    }
-  }
+  function readJsonArrayAt(text, start) {
+    while (/\s/.test(text[start] || '')) start++;
+    if (text[start] !== '[') return null;
 
-  function findProductDescription(value) {
-    if (!value) return '';
-    if (Array.isArray(value)) {
-      for (const entry of value) {
-        const found = findProductDescription(entry);
-        if (found) return found;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index++) {
+      const char = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
       }
-      return '';
-    }
-    if (typeof value !== 'object') return '';
 
-    const type = value['@type'];
-    const isProduct = type === 'Product' || (Array.isArray(type) && type.includes('Product'));
-    if (isProduct && typeof value.description === 'string' && value.description.trim()) {
-      return value.description.trim();
-    }
-
-    for (const entry of Object.values(value)) {
-      const found = findProductDescription(entry);
-      if (found) return found;
-    }
-    return '';
-  }
-
-  function extractDescription(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-
-    for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
-      try {
-        const description = findProductDescription(JSON.parse(script.textContent || ''));
-        if (description) return description;
-      } catch (_) {
-        // Pomijamy niepoprawne lub niekompletne bloki JSON-LD.
+      if (char === '"') inString = true;
+      else if (char === '[' || char === '{') depth++;
+      else if (char === ']' || char === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(start, index + 1));
+          } catch (_) {
+            return null;
+          }
+        }
       }
     }
+    return null;
+  }
 
-    const itemDescription = doc.querySelector('[itemprop="description"]');
-    const itemText = (itemDescription?.textContent || '').trim();
-    if (itemText) return itemText;
+  function extractFlightData(html) {
+    const marker = 'self.__next_f.push(';
+    const chunks = [];
+    let offset = 0;
 
-    const metaDescription = doc.querySelector('meta[name="description"]');
-    const metaText = (metaDescription?.getAttribute('content') || '').trim();
-    if (metaText) return metaText;
+    while ((offset = html.indexOf(marker, offset)) !== -1) {
+      const valueStart = offset + marker.length;
+      const value = readJsonArrayAt(html, valueStart);
+      if (Array.isArray(value) && value[0] === 1 && typeof value[1] === 'string') {
+        chunks.push(value[1]);
+      }
+      offset = valueStart + 1;
+    }
 
-    // Awaryjnie szukamy opisu w danych osadzonych na stronie ogłoszenia.
-    const marker = /"name"\s*:\s*"description"/g;
+    return chunks.join('');
+  }
+
+  function extractTranslatedDescription(html) {
+    const flight = extractFlightData(html);
+    const translatedField = /"translated_description"\s*:\s*("(?:\\.|[^"\\])*")/g;
     let match;
-    while ((match = marker.exec(html))) {
-      const fragment = html.slice(match.index, match.index + 5000);
-      const descriptionMatch = fragment.match(/"description"\s*:\s*"((?:\\.|[^"\\])*)"/);
-      if (descriptionMatch) {
-        const description = decodeJsonString(descriptionMatch[1]).trim();
-        if (description) return description;
+
+    while ((match = translatedField.exec(flight))) {
+      try {
+        const translated = JSON.parse(match[1]).trim();
+        if (translated) return translated;
+      } catch (_) {
+        // Pomijamy niepoprawną wartość i sprawdzamy kolejne wystąpienie pola.
       }
     }
 
@@ -145,9 +144,9 @@
     }
 
     const html = await response.text();
-    const description = extractDescription(html);
+    const description = extractTranslatedDescription(html);
     if (!description) {
-      throw new Error('Nie znaleziono opisu w odpowiedzi strony.');
+      throw new Error('Brak dostępnego tłumaczenia opisu tego ogłoszenia.');
     }
     return description;
   }
@@ -199,7 +198,7 @@
     shell.innerHTML = `
       <section class="panel" hidden aria-labelledby="vds-title">
         <div class="header">
-          <h2 id="vds-title">Szukaj w opisach Vinted</h2>
+          <h2 id="vds-title">Szukaj w tłumaczeniach Vinted</h2>
           <button class="close" type="button" aria-label="Zamknij panel">×</button>
         </div>
         <label for="keywords">Słowa kluczowe</label>
@@ -213,11 +212,11 @@
           <button class="action primary" id="scan" type="button">Skanuj bieżące wyniki</button>
           <button class="action" id="cancel" type="button" disabled>Anuluj</button>
         </div>
-        <p class="hint">Sprawdzanych jest maksymalnie ${MAX_ITEMS} ogłoszeń widocznych na tej stronie. Kolejne strony skanuj osobno.</p>
+        <p class="hint">Przeszukiwane jest tłumaczenie Vinted, nie oryginał. Bez dostępnego tłumaczenia ogłoszenie zostanie pominięte. Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony.</p>
         <p class="status" id="status" aria-live="polite"></p>
         <ul class="results" id="results"></ul>
       </section>
-      <button class="launcher" type="button" aria-expanded="false">Szukaj w opisach</button>
+      <button class="launcher" type="button" aria-expanded="false">Szukaj w tłumaczeniach</button>
     `;
 
     shadow.append(style, shell);
@@ -306,7 +305,7 @@
             link.textContent = item.title || `Ogłoszenie ${item.id}`;
             const snippet = document.createElement('p');
             snippet.className = 'snippet';
-            snippet.textContent = `Pasujące słowa: ${hits.join(', ')} — ${description.slice(0, 220)}${description.length > 220 ? '…' : ''}`;
+            snippet.textContent = `Tłumaczenie · pasujące słowa: ${hits.join(', ')} — ${description.slice(0, 220)}${description.length > 220 ? '…' : ''}`;
             row.append(link, snippet);
             results.appendChild(row);
           }
