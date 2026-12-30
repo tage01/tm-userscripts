@@ -1,10 +1,10 @@
 // ==UserScript==
-// @name         Vinted – szukaj w opisach
+// @name         Vinted – szukaj w tłumaczeniach i cm
 // @namespace    opencode.vinted-description-search
-// @version      0.2.0
+// @version      0.3.0
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
-// @description  Szuka słów kluczowych w przetłumaczonych opisach ogłoszeń Vinted.
+// @description  Szuka słów kluczowych i wymiarów w przetłumaczonych opisach Vinted.
 // @match        https://www.vinted.pl/*
 // @run-at       document-idle
 // @grant        none
@@ -31,6 +31,68 @@
 
   function getKeywords(value) {
     return [...new Set(value.split(/[,;\n]+/).map(normalizeText).filter(Boolean))];
+  }
+
+  function getCentimeterMeasurements(text) {
+    const number = '\\d+(?:[.,]\\d+)?';
+    const unit = '(?:cm|centymetr(?:y|ów|a)?|centimet(?:er|re)s?)\\b';
+    const measurements = [];
+    const toNumber = value => Number(value.replace(',', '.'));
+
+    // Wymiary zapisane jako 40 × 60 cm – jednostka dotyczy obu liczb.
+    const dimensions = new RegExp(`(${number}(?:\\s*[x×]\\s*${number})+)\\s*${unit}`, 'gi');
+    let match;
+    while ((match = dimensions.exec(text))) {
+      const values = match[1].match(new RegExp(number, 'g')) || [];
+      values.forEach(value => {
+        const parsed = toNumber(value);
+        if (Number.isFinite(parsed)) measurements.push([parsed, parsed]);
+      });
+    }
+
+    // Zakresy typu 50–55 cm zachowujemy jako przedział, żeby sprawdzać ich część wspólną.
+    const ranges = new RegExp(`(${number})\\s*[-–—]\\s*(${number})\\s*${unit}`, 'gi');
+    while ((match = ranges.exec(text))) {
+      const first = toNumber(match[1]);
+      const second = toNumber(match[2]);
+      if (Number.isFinite(first) && Number.isFinite(second)) {
+        measurements.push([Math.min(first, second), Math.max(first, second)]);
+      }
+    }
+
+    // Pojedyncza wartość, np. 52 cm. Duplikaty z wymiarów i zakresów są nieszkodliwe.
+    const singles = new RegExp(`(${number})\\s*${unit}`, 'gi');
+    while ((match = singles.exec(text))) {
+      const parsed = toNumber(match[1]);
+      if (Number.isFinite(parsed)) measurements.push([parsed, parsed]);
+    }
+
+    return measurements;
+  }
+
+  function getMatchingMeasurements(text, minCm, maxCm) {
+    const lowerBound = minCm === null ? -Infinity : minCm;
+    const upperBound = maxCm === null ? Infinity : maxCm;
+    return getCentimeterMeasurements(text)
+      .filter(([low, high]) => low <= upperBound && high >= lowerBound)
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .filter((range, index, list) => index === 0 || range[0] !== list[index - 1][0] || range[1] !== list[index - 1][1]);
+  }
+
+  function formatCentimeters(value) {
+    return new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 2 }).format(value);
+  }
+
+  function formatCmRange(minCm, maxCm) {
+    if (minCm !== null && maxCm !== null) return `${formatCentimeters(minCm)}–${formatCentimeters(maxCm)} cm`;
+    if (minCm !== null) return `od ${formatCentimeters(minCm)} cm`;
+    return `do ${formatCentimeters(maxCm)} cm`;
+  }
+
+  function formatMeasurement([low, high]) {
+    return low === high
+      ? formatCentimeters(low)
+      : `${formatCentimeters(low)}–${formatCentimeters(high)}`;
   }
 
   function getCurrentItems() {
@@ -183,6 +245,9 @@
       .action { padding: 7px 10px; border: 1px solid #ccc; border-radius: 7px; color: #222; background: #f7f7f7; }
       .primary { border-color: #087e8b; color: #fff; background: #087e8b; }
       .action:disabled { cursor: default; opacity: .55; }
+      .range-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .range-field { margin: 0; font-size: 12px; font-weight: 500; }
+      .range-field input { display: block; width: 100%; margin-top: 4px; padding: 7px 8px; border: 1px solid #c9c9c9; border-radius: 7px; color: #222; background: #fff; font: inherit; }
       .hint, .status { margin: 8px 0 0; color: #666; font-size: 12px; }
       .status { min-height: 1.4em; }
       .results { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -201,18 +266,23 @@
           <h2 id="vds-title">Szukaj w tłumaczeniach Vinted</h2>
           <button class="close" type="button" aria-label="Zamknij panel">×</button>
         </div>
-        <label for="keywords">Słowa kluczowe</label>
+        <label for="keywords">Słowa kluczowe (opcjonalnie)</label>
         <textarea id="keywords" placeholder="np. len, bawełna, vintage&#10;Możesz wpisać kilka, oddzielając je przecinkiem lub nową linią."></textarea>
         <label for="match-mode">Dopasowanie</label>
         <select id="match-mode">
           <option value="any">Dowolne słowo</option>
           <option value="all">Wszystkie słowa</option>
         </select>
+        <label>Zakres wymiaru (opcjonalnie)</label>
+        <div class="range-fields">
+          <label class="range-field" for="cm-min">Od (cm)<input id="cm-min" type="text" inputmode="decimal" autocomplete="off" placeholder="np. 40"></label>
+          <label class="range-field" for="cm-max">Do (cm)<input id="cm-max" type="text" inputmode="decimal" autocomplete="off" placeholder="np. 60"></label>
+        </div>
         <div class="actions">
           <button class="action primary" id="scan" type="button">Skanuj bieżące wyniki</button>
           <button class="action" id="cancel" type="button" disabled>Anuluj</button>
         </div>
-        <p class="hint">Przeszukiwane jest tłumaczenie Vinted, nie oryginał. Bez dostępnego tłumaczenia ogłoszenie zostanie pominięte. Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony.</p>
+        <p class="hint">Wpisz słowa, zakres cm lub oba. Gdy podasz oba, muszą pasować oba warunki. Zakres jest włącznie; przy wymiarach typu 40 × 60 cm sprawdzane są obie wartości. Przeszukiwane jest tłumaczenie Vinted. Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony.</p>
         <p class="status" id="status" aria-live="polite"></p>
         <ul class="results" id="results"></ul>
       </section>
@@ -230,6 +300,8 @@
     const results = shadow.querySelector('#results');
     const keywordsInput = shadow.querySelector('#keywords');
     const modeInput = shadow.querySelector('#match-mode');
+    const minInput = shadow.querySelector('#cm-min');
+    const maxInput = shadow.querySelector('#cm-max');
 
     launcher.addEventListener('click', () => {
       panel.hidden = !panel.hidden;
@@ -251,8 +323,24 @@
 
     scanButton.addEventListener('click', async () => {
       const keywords = getKeywords(keywordsInput.value);
-      if (!keywords.length) {
-        status.textContent = 'Wpisz przynajmniej jedno słowo kluczowe.';
+      const minRaw = minInput.value.trim();
+      const maxRaw = maxInput.value.trim();
+      const minCm = minRaw ? Number(minRaw.replace(',', '.')) : null;
+      const maxCm = maxRaw ? Number(maxRaw.replace(',', '.')) : null;
+      const hasCmRange = minCm !== null || maxCm !== null;
+
+      if ((minCm !== null && (!Number.isFinite(minCm) || minCm < 0))
+        || (maxCm !== null && (!Number.isFinite(maxCm) || maxCm < 0))) {
+        status.textContent = 'Podaj poprawne, nieujemne wartości zakresu w cm.';
+        return;
+      }
+      if (minCm !== null && maxCm !== null && minCm > maxCm) {
+        status.textContent = 'Wartość „Od” nie może być większa niż „Do”.';
+        minInput.focus();
+        return;
+      }
+      if (!keywords.length && !hasCmRange) {
+        status.textContent = 'Wpisz słowa kluczowe lub podaj przynajmniej jedną granicę w cm.';
         keywordsInput.focus();
         return;
       }
@@ -292,7 +380,13 @@
 
           const normalized = normalizeText(description);
           const hits = keywords.filter(keyword => normalized.includes(keyword));
-          const isMatch = modeInput.value === 'all' ? hits.length === keywords.length : hits.length > 0;
+          const keywordMatch = !keywords.length
+            || (modeInput.value === 'all' ? hits.length === keywords.length : hits.length > 0);
+          const matchingMeasurements = hasCmRange
+            ? getMatchingMeasurements(description, minCm, maxCm)
+            : [];
+          const measurementMatch = !hasCmRange || matchingMeasurements.length > 0;
+          const isMatch = keywordMatch && measurementMatch;
 
           if (isMatch) {
             matched++;
@@ -305,7 +399,12 @@
             link.textContent = item.title || `Ogłoszenie ${item.id}`;
             const snippet = document.createElement('p');
             snippet.className = 'snippet';
-            snippet.textContent = `Tłumaczenie · pasujące słowa: ${hits.join(', ')} — ${description.slice(0, 220)}${description.length > 220 ? '…' : ''}`;
+            const criteria = [];
+            if (hits.length) criteria.push(`słowa: ${hits.join(', ')}`);
+            if (hasCmRange) {
+              criteria.push(`zakres ${formatCmRange(minCm, maxCm)}, znalezione cm: ${matchingMeasurements.map(formatMeasurement).join(', ')}`);
+            }
+            snippet.textContent = `Tłumaczenie · ${criteria.join('; ')} — ${description.slice(0, 220)}${description.length > 220 ? '…' : ''}`;
             row.append(link, snippet);
             results.appendChild(row);
           }
