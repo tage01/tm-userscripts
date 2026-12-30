@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Vinted – szukaj w tłumaczeniach i cm
 // @namespace    opencode.vinted-description-search
-// @version      0.3.0
+// @version      0.4.0
 // @downloadURL  https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @updateURL    https://raw.githubusercontent.com/tage01/tm-userscripts/main/05_narzedzia/vinted-description-search/vinted-description-search.user.js
 // @description  Szuka słów kluczowych i wymiarów w przetłumaczonych opisach Vinted.
@@ -16,6 +16,17 @@
   const MAX_ITEMS = 30;
   const DELAY_MS = 900;
   const HOST_ID = 'vds-panel-host';
+  const DIMENSIONS = [
+    { id: 'waist', label: 'Pas / talia', pattern: '\\b(?:pas(?:a|em|ie|owi)?|tali\\w*|waist)\\b' },
+    { id: 'hips', label: 'Biodra', pattern: '\\b(?:biodr(?:o|a|er|ze|ach|ami|om)?|hips?)\\b' },
+    { id: 'width', label: 'Szerokość', pattern: '\\b(?:szerok\\w*|width)\\b' },
+    { id: 'chest', label: 'Klatka / biust', pattern: '\\b(?:klatk\\w*|biust\\w*|pod\\s+pachami|chest|bust)\\b' },
+    { id: 'length', label: 'Długość', pattern: '\\b(?:dlug\\w*|length)\\b' },
+    { id: 'sleeve', label: 'Rękaw', pattern: '\\b(?:rekaw\\w*|sleeve)\\b' },
+    { id: 'shoulders', label: 'Ramiona', pattern: '\\b(?:ramion\\w*|ramien\\w*|shoulder\\w*)\\b' },
+    { id: 'inseam', label: 'Wewnętrzna długość nogawki', pattern: '\\b(?:nogawk\\w*|wewnetrzn\\w*\\s+dlug\\w*|inseam|inner\\s+leg)\\b' },
+    { id: 'height', label: 'Wysokość', pattern: '\\b(?:wysok\\w*|height)\\b' }
+  ];
 
   let activeController = null;
   let currentRun = 0;
@@ -33,21 +44,54 @@
     return [...new Set(value.split(/[,;\n]+/).map(normalizeText).filter(Boolean))];
   }
 
+  function normalizeForPattern(value) {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLocaleLowerCase('pl');
+  }
+
+  function keywordMatchesDescription(description, keyword) {
+    const normalizedKeyword = normalizeForPattern(keyword);
+    const dimension = DIMENSIONS.find(entry => {
+      const exactAlias = new RegExp(`^(?:w\\s+)?${entry.pattern}$`, 'i');
+      return exactAlias.test(normalizedKeyword);
+    });
+
+    if (dimension) return new RegExp(dimension.pattern, 'i').test(normalizeForPattern(description));
+    return normalizeText(description).includes(keyword);
+  }
+
   function getCentimeterMeasurements(text) {
     const number = '\\d+(?:[.,]\\d+)?';
     const unit = '(?:cm|centymetr(?:y|ów|a)?|centimet(?:er|re)s?)\\b';
     const measurements = [];
+    const coveredSpans = [];
     const toNumber = value => Number(value.replace(',', '.'));
+
+    function addMeasurement(low, high, start, end) {
+      if (!Number.isFinite(low) || !Number.isFinite(high)) return;
+      measurements.push({
+        low: Math.min(low, high),
+        high: Math.max(low, high),
+        start,
+        end
+      });
+    }
 
     // Wymiary zapisane jako 40 × 60 cm – jednostka dotyczy obu liczb.
     const dimensions = new RegExp(`(${number}(?:\\s*[x×]\\s*${number})+)\\s*${unit}`, 'gi');
     let match;
     while ((match = dimensions.exec(text))) {
-      const values = match[1].match(new RegExp(number, 'g')) || [];
-      values.forEach(value => {
-        const parsed = toNumber(value);
-        if (Number.isFinite(parsed)) measurements.push([parsed, parsed]);
-      });
+      const captureStart = match[0].indexOf(match[1]);
+      const valuePattern = new RegExp(number, 'g');
+      let valueMatch;
+      while ((valueMatch = valuePattern.exec(match[1]))) {
+        const start = match.index + captureStart + valueMatch.index;
+        const parsed = toNumber(valueMatch[0]);
+        addMeasurement(parsed, parsed, start, start + valueMatch[0].length);
+      }
+      coveredSpans.push([match.index, match.index + match[0].length]);
     }
 
     // Zakresy typu 50–55 cm zachowujemy jako przedział, żeby sprawdzać ich część wspólną.
@@ -55,28 +99,78 @@
     while ((match = ranges.exec(text))) {
       const first = toNumber(match[1]);
       const second = toNumber(match[2]);
-      if (Number.isFinite(first) && Number.isFinite(second)) {
-        measurements.push([Math.min(first, second), Math.max(first, second)]);
-      }
+      addMeasurement(first, second, match.index, match.index + match[0].length);
+      coveredSpans.push([match.index, match.index + match[0].length]);
     }
 
-    // Pojedyncza wartość, np. 52 cm. Duplikaty z wymiarów i zakresów są nieszkodliwe.
+    // Pojedyncza wartość, np. 52 cm; nie dublujemy liczb z wymiarów i zakresów.
     const singles = new RegExp(`(${number})\\s*${unit}`, 'gi');
     while ((match = singles.exec(text))) {
+      const valueStart = match.index + match[0].indexOf(match[1]);
+      if (coveredSpans.some(([start, end]) => valueStart >= start && valueStart < end)) continue;
       const parsed = toNumber(match[1]);
-      if (Number.isFinite(parsed)) measurements.push([parsed, parsed]);
+      addMeasurement(parsed, parsed, valueStart, valueStart + match[1].length);
     }
 
     return measurements;
   }
 
-  function getMatchingMeasurements(text, minCm, maxCm) {
+  function hasClauseBoundary(text, start, end) {
+    const left = Math.min(start, end);
+    const right = Math.max(start, end);
+    for (let index = left; index < right; index++) {
+      const char = text[index];
+      if (/[\n\r;.!?•|/]/.test(char)) return true;
+      if (char === ',' && !(/\d/.test(text[index - 1] || '') && /\d/.test(text[index + 1] || ''))) return true;
+    }
+    return false;
+  }
+
+  function getDimensionMeasurements(text, dimensionId) {
+    const normalized = normalizeForPattern(text);
+    const labels = [];
+    DIMENSIONS.forEach(dimension => {
+      const labelPattern = new RegExp(dimension.pattern, 'gi');
+      let match;
+      while ((match = labelPattern.exec(normalized))) {
+        labels.push({
+          id: dimension.id,
+          start: match.index,
+          end: match.index + match[0].length
+        });
+      }
+    });
+
+    return getCentimeterMeasurements(text).filter(measurement => {
+      const nearbyLabels = labels
+        .map(label => {
+          const gap = measurement.start > label.end
+            ? measurement.start - label.end
+            : label.start > measurement.end ? label.start - measurement.end : 0;
+          const betweenStart = measurement.end <= label.start ? measurement.end : label.end;
+          const betweenEnd = measurement.end <= label.start ? label.start : measurement.start;
+          return { ...label, gap, separated: hasClauseBoundary(normalized, betweenStart, betweenEnd) };
+        })
+        .filter(label => label.gap <= 80 && !label.separated);
+
+      if (!nearbyLabels.length) return false;
+      const closestGap = Math.min(...nearbyLabels.map(label => label.gap));
+      return nearbyLabels.some(label => label.id === dimensionId && label.gap === closestGap);
+    });
+  }
+
+  function getMatchingMeasurements(text, minCm, maxCm, dimensionId) {
     const lowerBound = minCm === null ? -Infinity : minCm;
     const upperBound = maxCm === null ? Infinity : maxCm;
-    return getCentimeterMeasurements(text)
-      .filter(([low, high]) => low <= upperBound && high >= lowerBound)
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
-      .filter((range, index, list) => index === 0 || range[0] !== list[index - 1][0] || range[1] !== list[index - 1][1]);
+    const measurements = dimensionId === 'any'
+      ? getCentimeterMeasurements(text)
+      : getDimensionMeasurements(text, dimensionId);
+    return measurements
+      .filter(({ low, high }) => low <= upperBound && high >= lowerBound)
+      .sort((a, b) => a.low - b.low || a.high - b.high || a.start - b.start)
+      .filter((measurement, index, list) => index === 0
+        || measurement.low !== list[index - 1].low
+        || measurement.high !== list[index - 1].high);
   }
 
   function formatCentimeters(value) {
@@ -89,7 +183,7 @@
     return `do ${formatCentimeters(maxCm)} cm`;
   }
 
-  function formatMeasurement([low, high]) {
+  function formatMeasurement({ low, high }) {
     return low === high
       ? formatCentimeters(low)
       : `${formatCentimeters(low)}–${formatCentimeters(high)}`;
@@ -273,6 +367,11 @@
           <option value="any">Dowolne słowo</option>
           <option value="all">Wszystkie słowa</option>
         </select>
+        <label for="dimension-type">Szukaj wymiaru</label>
+        <select id="dimension-type">
+          <option value="any">Dowolny wymiar w cm</option>
+          ${DIMENSIONS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('')}
+        </select>
         <label>Zakres wymiaru (opcjonalnie)</label>
         <div class="range-fields">
           <label class="range-field" for="cm-min">Od (cm)<input id="cm-min" type="text" inputmode="decimal" autocomplete="off" placeholder="np. 40"></label>
@@ -282,7 +381,8 @@
           <button class="action primary" id="scan" type="button">Skanuj bieżące wyniki</button>
           <button class="action" id="cancel" type="button" disabled>Anuluj</button>
         </div>
-        <p class="hint">Wpisz słowa, zakres cm lub oba. Gdy podasz oba, muszą pasować oba warunki. Zakres jest włącznie; przy wymiarach typu 40 × 60 cm sprawdzane są obie wartości. Przeszukiwane jest tłumaczenie Vinted. Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony.</p>
+        <p class="hint">Wpisz słowa, wybierz wymiar, ustaw zakres cm lub połącz te filtry. Przy kilku filtrach wszystkie muszą pasować. Rozpoznawane są odmiany nazw (np. „pas” i „w pasie”). Zakres jest włącznie; w 40 × 60 cm sprawdzane są obie wartości. Przeszukiwane jest tłumaczenie Vinted.</p>
+        <p class="hint">Limit: ${MAX_ITEMS} ogłoszeń z bieżącej strony. Bez tłumaczenia ogłoszenie jest pomijane.</p>
         <p class="status" id="status" aria-live="polite"></p>
         <ul class="results" id="results"></ul>
       </section>
@@ -300,6 +400,7 @@
     const results = shadow.querySelector('#results');
     const keywordsInput = shadow.querySelector('#keywords');
     const modeInput = shadow.querySelector('#match-mode');
+    const dimensionInput = shadow.querySelector('#dimension-type');
     const minInput = shadow.querySelector('#cm-min');
     const maxInput = shadow.querySelector('#cm-max');
 
@@ -328,6 +429,8 @@
       const minCm = minRaw ? Number(minRaw.replace(',', '.')) : null;
       const maxCm = maxRaw ? Number(maxRaw.replace(',', '.')) : null;
       const hasCmRange = minCm !== null || maxCm !== null;
+      const dimensionId = dimensionInput.value;
+      const hasDimensionFilter = dimensionId !== 'any';
 
       if ((minCm !== null && (!Number.isFinite(minCm) || minCm < 0))
         || (maxCm !== null && (!Number.isFinite(maxCm) || maxCm < 0))) {
@@ -339,8 +442,8 @@
         minInput.focus();
         return;
       }
-      if (!keywords.length && !hasCmRange) {
-        status.textContent = 'Wpisz słowa kluczowe lub podaj przynajmniej jedną granicę w cm.';
+      if (!keywords.length && !hasCmRange && !hasDimensionFilter) {
+        status.textContent = 'Wpisz słowa, wybierz konkretny wymiar albo podaj granicę w cm.';
         keywordsInput.focus();
         return;
       }
@@ -378,14 +481,14 @@
             continue;
           }
 
-          const normalized = normalizeText(description);
-          const hits = keywords.filter(keyword => normalized.includes(keyword));
+          const hits = keywords.filter(keyword => keywordMatchesDescription(description, keyword));
           const keywordMatch = !keywords.length
             || (modeInput.value === 'all' ? hits.length === keywords.length : hits.length > 0);
-          const matchingMeasurements = hasCmRange
-            ? getMatchingMeasurements(description, minCm, maxCm)
+          const hasMeasurementFilter = hasCmRange || hasDimensionFilter;
+          const matchingMeasurements = hasMeasurementFilter
+            ? getMatchingMeasurements(description, minCm, maxCm, dimensionId)
             : [];
-          const measurementMatch = !hasCmRange || matchingMeasurements.length > 0;
+          const measurementMatch = !hasMeasurementFilter || matchingMeasurements.length > 0;
           const isMatch = keywordMatch && measurementMatch;
 
           if (isMatch) {
@@ -402,7 +505,14 @@
             const criteria = [];
             if (hits.length) criteria.push(`słowa: ${hits.join(', ')}`);
             if (hasCmRange) {
-              criteria.push(`zakres ${formatCmRange(minCm, maxCm)}, znalezione cm: ${matchingMeasurements.map(formatMeasurement).join(', ')}`);
+              criteria.push(`zakres ${formatCmRange(minCm, maxCm)}`);
+            }
+            if (hasDimensionFilter) {
+              const label = DIMENSIONS.find(entry => entry.id === dimensionId)?.label || dimensionId;
+              criteria.push(`wymiar ${label}`);
+            }
+            if (hasMeasurementFilter) {
+              criteria.push(`znalezione cm: ${matchingMeasurements.map(formatMeasurement).join(', ')}`);
             }
             snippet.textContent = `Tłumaczenie · ${criteria.join('; ')} — ${description.slice(0, 220)}${description.length > 220 ? '…' : ''}`;
             row.append(link, snippet);
